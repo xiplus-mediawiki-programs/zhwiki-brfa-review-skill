@@ -9,8 +9,8 @@ description: 審核中文維基百科機器人申請（Wikipedia:机器人/申�
 
 ## 0. 讀取維基頁面的方式
 
-- **一律用內建瀏覽器**（Claude 桌面 app 的瀏覽器窗格），不要用 WebFetch。WebFetch 讀維基百科會失敗，工作區 shell 的 curl 也通常被網域白名單擋。
-- 先用 `preview_start` 開任一 zh.wikipedia.org 頁面，例如申請頁加上 `&action=raw`。接著在該分頁用 `javascript_tool` 呼叫 API 讀 wikitext 原始碼，不要讀渲染後的畫面文字：
+- 不要用 WebFetch，讀維基百科會失敗。
+- **優先用使用者的瀏覽器**（Claude in Chrome）：使用者已經登入維基百科，API 的查詢上限較高，看得到的內容也和他審核時看到的一致。開一個新分頁到任一 zh.wikipedia.org 頁面（例如申請頁加上 `&action=raw`），再在該分頁用 `javascript_tool` 呼叫 API 讀 wikitext 原始碼，不要讀渲染後的畫面文字。只用來讀取，不要在使用者已登入的分頁做任何編輯、送出表單或按會改動維基內容的按鈕：
 
 ```js
 const api=p=>fetch("https://zh.wikipedia.org/w/api.php?format=json&formatversion=2&"+new URLSearchParams(p)).then(r=>r.json());
@@ -21,15 +21,44 @@ r.query.pages.map(p=>"====="+p.title+"\n"+(p.revisions?p.revisions[0].slots.main
 - 長頁面（例如互助客棧、徵求意見頁）先用 `indexOf` 找到相關章節，再截取那一段，避免輸出被截斷。
 - 其他常用查詢：`list=usercontribs`（看 bot 和操作者近期編輯、是否有未獲批的編輯）、`list=search` 加 `srinfo=totalhits`（核對受影響頁面數）、`revids=`（查某個 diff 是誰做的）。
 - **備用讀法**：用 Claude in Chrome 時，含網址的 wikitext 從 `javascript_tool` 輸出可能會被過濾擋下。這時改成開啟 `https://zh.wikipedia.org/w/index.php?title=頁面&action=raw&section=N`（章節編號用 `action=parse&prop=sections` 查），再用 `get_page_text` 讀。遇到過濾時不要改寫或編碼字元來繞過。
-- GitHub 原始碼可以在工作區直接 `git clone`。請 clone 到獨立的新目錄，測試腳本放在另一個目錄。
+- **存成 `wikipage/` 快照時**：公開頁面的原文不需要登入，用工作區 shell 的 Python 以 UTF-8 抓 `index.php?oldid=<revid>&action=raw` 直接寫檔，內容才會逐字正確；不要把瀏覽器讀到的內容自己重打成檔案。User-Agent 用通用名稱，不要帶使用者的個人資料。不要在 Git Bash 裡把中文直接放進 curl 參數或檔名，會被轉成 Big5 或亂碼。shell 連不上 zh.wikipedia.org 時，先告訴使用者，再決定改用什麼方式存檔。這條只適用於少量頁面（申請頁、設定頁、Gadget、共識討論、沙盒版本等，一輪幾個到十幾個），存來留證據、方便查證，檔名附 revid。
+- **大量抓取（全量掃描）**：要確認受影響頁面的實際情況時（例如上百、上千頁），在使用者的瀏覽器裡用 API 批次抓：
+  - 用 `generator=search`（搜尋語法和命名空間照 bot 設定）加 `prop=revisions`、`rvprop=ids|timestamp|content`、`rvslots=main`，並處理 `continue`。使用者帳號若有管理員或機器人權限，每次能抓的頁數上限較高，呼叫次數較少。抓之前先估算要呼叫幾次 API，告訴使用者。
+  - 每頁至少記下標題、revid、內容模型、wikitext；檔案開頭記下抓取時間、查詢條件和 API 呼叫次數。結果在瀏覽器裡組成一個 JSON 檔，用 Blob 下載。下載前要先徵得使用者同意，並說明檔名、來源和大小。
+  - 下載後搬進申請資料夾的 `scan-<日期>/`，不放 `wikipage/`。之後的掃描結果（`scan-result-<版本>.json`）也放在同一個資料夾。
+  - README 記下抓取時間、頁數和 API 呼叫次數。頁面之後可能被修改，引用數字時要註明是哪一天的資料。
+- 使用者沒有 Claude in Chrome 時，才改用工作區 shell 或 Claude 桌面 app 的內建瀏覽器（`preview_start`）讀取。
+
+## 0.5 申請資料夾與原始碼
+
+- GitHub 原始碼可以在工作區直接 `git clone`，一律 clone 到申請資料夾的 `repo/<專案名稱>/`，有多個專案就在 `repo/` 底下並列。clone 出來的資料夾裡不改任何東西，每輪複查前先 `git pull`，舊版本用 `git show <commit>:<檔案>` 取出，不要另外複製一份。測試腳本放在另一個目錄。
+- **clone 與執行的安全檢查**（操作者的程式碼一律視為不可信）：
+  - clone 前：先在 GitHub 上看檔案清單，留意 `.gitmodules`、`.gitattributes`、`.vscode/`、大型二進位檔。不要加 `--recurse-submodules`，有 submodule 就先讀 `.gitmodules` 再決定要不要抓。`git --version` 太舊時提醒使用者更新，過去有漏洞可以靠惡意 submodule 或設定在 clone 時寫檔、執行程式。
+  - clone 後、執行前：用 `git ls-files` 確認沒有預期外的檔案。檢查 `.git/config` 沒有 `core.fsmonitor`、`core.hooksPath`、`filter.*` 等會自動執行指令的設定，用 `git config --show-origin` 分辨設定來自哪裡。要 import 或執行的程式要先完整讀過。
+  - 執行時：外部依賴一律用 stub 取代，隔絕網路、不提供任何帳號密碼或 token。專案指定的相依套件不要直接安裝，要先讀過。在工作區開啟 clone 的資料夾時，如果裡面有 `.vscode/` 或 Python 環境設定，提醒使用者用受限模式（Restricted Mode）開啟。
+  - 程式碼不是用 clone 取得，而是別人打包好的整個資料夾（含 `.git/`）時：`.git/config` 可能被動過，要先檢查，再讓 git 或編輯器的 git 擴充去讀它。
+- **申請資料夾的整理方式**：
+  - 每輪複查的產出放在 `第N輪/`，檔名固定為 `review.wikitext`（意見草稿）、`before.wikitext`、`after.wikitext`；其他輪的檔案不要改名或搬動。
+  - 方針原文放在工作區的共用位置（見第 1 節），不放在申請資料夾。
+  - 根目錄只放 `README.md` 和共用資料：`wikipage/`、`repo/`、全量掃描資料、`測試腳本/`。
+  - 測試腳本用參數指定版本（commit 或 patch 名稱），不要每輪複製一份 `run-vN.py`、`scan-vN.py`。設定直接讀 `wikipage/` 裡的快照，不要另存副本。
+  - 暫存區只放一次性的東西：會用來產生結論、或之後要重現的腳本和結果，都要放進申請資料夾。
 
 ## 1. 先讀規則（每次審核都要有依據）
 
-用上面的方法讀取：
+需要讀的兩份方針：
 - `Wikipedia:機械人方針`（WP:BOTPOL）
 - `Wikipedia:機械人審核小組/指南`（WP:BAGG）
 
-以讀到的最新版本為準。以下是重點摘要，方便對照；方針如有更新，以原文為準。
+方針原文最好在工作區留一份本地副本，讓所有申請共用，不要每個申請資料夾各存一份。
+- **副本放哪裡**：先看工作區的 CLAUDE.md 或既有結構有沒有指定位置。沒有的話，問使用者要不要建立共用資料夾（例如頂層的 `policy/`）。使用者不想存本地副本，就每次照上面的方法從線上讀。
+- **副本的格式**：檔名用頁面全名，`:`、`/` 換成底線 `_`（例如 `Wikipedia_機械人方針.wikitext`），不加 revid，因為每次更新會直接覆蓋。每個檔案第一行用註解記錄來源網址、oldid 和版本時間。
+- **每次審核前先比對版本**：用 API（`rvprop=ids|timestamp`）查線上最新的 revid。
+  - revid 相同：直接讀本地檔。
+  - 線上較新：重新下載並覆蓋，第一行註解也一起更新，並在審核紀錄註明方針已改版。
+  - 本地沒有檔案：下載並加上第一行註解。
+
+以最新版本為準。以下是重點摘要，方便對照；方針如有更新，以原文為準。
 
 **獲批資格（WP:BOTREQUIRE）**：有用、無害、不過度占用伺服器資源、運作前已有共識、遵守各方針指引、編輯摘要友善且有幫助。用戶頁和申請頁都要列出：工作內容、半自動或全自動、運作時間與頻率。
 
@@ -58,13 +87,13 @@ r.query.pages.map(p=>"====="+p.title+"\n"+(p.revisions?p.revisions[0].slots.main
 ## 2. 收集資料
 
 1. **申請頁**：操作者、自動化程度、語言、用途、討論連結、原始碼、頻率、受影響頁面、是否遵守 `{{Bots}}`、是否已有權限，以及頁面上既有的留言與 BAG 意見。
-2. **共識來源**：讀申請頁列出的每個討論連結（只讀相關章節）的**原文**，不要沿用前一個 session、README 或摘要裡的結論。原文連同 revid 存成檔案，方便之後查證。記下：
+2. **共識來源**：讀申請頁列出的每個討論連結（只讀相關章節）的**原文**，不要沿用前一個 session、README 或摘要裡的結論。原文連同 revid 存成檔案，方便之後查證。申請頁、設定頁、相關 Gadget、沙盒版本等維基內容都存進專案的 `wikipage/` 資料夾，用 `index.php?oldid=<revid>&action=raw` 抓原文，不要自己重打。檔名格式是「頁面全名（含命名空間） revid」，`:` 和 `/` 都換成底線 `_`；只存單一段落的檔案，檔名最後加上「§段落標題」。副檔名照頁面的內容模型取：wikitext 頁面用 `.wikitext`，CSS、JS、JSON 頁面用 `.css`、`.js`、`.json`；本機產生的 wikitext 檔（例如範例、清單）也用 `.wikitext`。例如 `Wikipedia_机器人_申请_X_6 96111823.wikitext`、`User talk_某人 96046546 §段落.wikitext`。記下：
    - 參與者人數、是否只有提案人與操作者、有沒有反對意見、有沒有在互助客棧或相關專題公告
    - 提案人給的規格或做法（例如替換規則、建議改用的模板），之後審查時用來對照
 3. **Bot 與操作者狀況**：bot 用戶頁與任務列表、近期貢獻（是否在獲批前就用 bot 執行此任務）、操作者是否已用半自動腳本做過同類編輯（抽查 diff 和曾被指出的錯誤）、過往申請編號與結果。
 4. **設定與停止機制**：如果程式從維基頁面讀設定（例如 `config.json`），讀出實際值：查詢語法、命名空間、摘要、開關。也要確認誰能編輯那個頁面。
 5. **受影響範圍**：用 search API 核對數量，並和申請頁宣稱的數字比對。注意排除了哪些命名空間，以及為什麼排除。
-6. **原始碼**：clone 下來完整讀過。
+6. **原始碼**：clone 下來完整讀過（先做上面的安全檢查）。
 
 ## 3. 原始碼審查與實測
 
@@ -89,12 +118,14 @@ r.query.pages.map(p=>"====="+p.title+"\n"+(p.revisions?p.revisions[0].slots.main
 
 每個問題都要附上「輸入 → 實際輸出 → 應有輸出」，方便操作者重現。
 
+**程式語法小錯誤**（少冒號、打錯字、型別註記錯、參數順序對不上等）不寫進審核意見。修正存成 `repo/修正/<commit>.patch`（有多個專案時放在 `repo/修正/<專案名稱>/`）：以 LF 換行、對 git 裡的原版產生（Windows 上 checkout 出來的檔案可能是 CRLF，直接 diff 會變成整份檔案都是改動），存檔後要實際套回原版驗證。修正建議也可以另存成 `repo/修正/<commit>+<說明>.patch`。測試時從 clone 取出原版、套 patch，輸出到可隨時重建的 build 資料夾，再用這份繼續測試；給使用者的摘要裡說明修了哪些地方即可。
+
 **驗證原則**：
 - 渲染相關的說法（版面、按鈕位置、深色模式、收合狀態）要在沙盒實際渲染、量測後才寫進留言。沙盒由使用者手動操作：AI 準備好要預覽的 wikitext 檔案，請使用者自己存到沙盒並告知版本號，AI 不代為編輯沙盒，只讀取已存好的版本來檢查。只測了部分情況（例如只測桌面版），要寫明測試範圍，不要推論成全部情況。
 - 每個問題要分清楚是「程式沒照規格做」還是「規格本身沒涵蓋」，對照共識討論裡提案人給的規則來判斷，留言措辭要跟著區分。
 - 要提到替代做法（例如某個模板）時，先讀它的原始碼，確認能解決哪些問題、不能解決哪些。
 
-**範例頁**：每類問題挑一個真實頁面，節錄成可單獨預覽的「轉換前」檔案（附原頁固定連結、說明文字）；再把整份交給 bot 的轉換函式，產生「轉換後」檔案（固定 hash seed 等讓輸出可重現）。交給使用者手動存到沙盒，留言時附上兩個版本的固定連結和差異連結。
+**範例頁**：每類問題挑一個真實頁面，節錄成可單獨預覽的「轉換前」檔案（附原頁固定連結、說明文字）；再把整份交給 bot 的轉換函式，產生「轉換後」檔案（固定 hash seed 等讓輸出可重現；注意 `python -I` 會忽略 `PYTHONHASHSEED`，要固定 seed 時改用 `python -s -P`，並跑兩次確認輸出相同）。兩個檔案存成 `第N輪/before.wikitext`、`第N輪/after.wikitext`，after 用參數化的轉換腳本產生（指定 commit 或 patch 名稱），不要手改。交給使用者手動存到沙盒，存好後把那兩個版本也抓進 `wikipage/`，確認內容和本機檔案一致。留言時附上兩個版本的固定連結和差異連結。
 
 ## 4. 判斷與建議
 
